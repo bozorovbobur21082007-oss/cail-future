@@ -71,6 +71,119 @@ Deno.serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
     );
 
+    const { data: subActive } = await supabase.rpc('is_subscription_active');
+    if (subActive === false) {
+      return new Response(JSON.stringify({ error: 'Subscription expired' }), {
+        status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (action === 'lookup_product') {
+      const p = body.payload || {};
+      const code = typeof p.product_code === 'string' ? p.product_code.trim().toUpperCase().slice(0, 64) : '';
+      if (!code) {
+        return new Response(JSON.stringify({ error: 'Invalid product code' }), {
+          status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+      const { data, error } = await supabase
+        .from('products')
+        .select('id, product_code, name, quantity, sector_id')
+        .eq('product_code', code)
+        .maybeSingle();
+      if (error) throw error;
+      return new Response(JSON.stringify({ ok: true, product: data ?? null }), {
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (action === 'check_sector_capacity') {
+      const p = body.payload || {};
+      const sectorId = typeof p.sector_id === 'string' && p.sector_id ? p.sector_id : null;
+      const addingQty = Number.isInteger(p.adding_qty) ? p.adding_qty : 0;
+      const excludeProductId = typeof p.exclude_product_id === 'string' ? p.exclude_product_id : undefined;
+      if (!sectorId || addingQty <= 0) {
+        return new Response(JSON.stringify({ ok: true, result: { ok: true } }), {
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+      const { data: sector, error: sErr } = await supabase
+        .from('sectors')
+        .select('id, name, code')
+        .eq('id', sectorId)
+        .maybeSingle();
+      if (sErr || !sector) {
+        return new Response(JSON.stringify({ ok: true, result: { ok: true } }), {
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+      const [{ data: shelves }, { data: items }] = await Promise.all([
+        supabase.from('shelves').select('capacity').eq('sector_id', sectorId),
+        supabase.from('products').select('id, quantity').eq('sector_id', sectorId),
+      ]);
+      const capacity = (shelves || []).reduce((s: number, sh: { capacity?: number }) => s + (sh.capacity || 0), 0);
+      const used = (items || []).reduce(
+        (sum: number, item: { id: string; quantity?: number }) =>
+          sum + (item.id === excludeProductId ? 0 : (item.quantity || 0)),
+        0,
+      );
+      const remaining = Math.max(0, capacity - used);
+      let result;
+      if (capacity === 0) {
+        result = {
+          ok: false,
+          sectorName: sector.name,
+          sectorCode: sector.code,
+          capacity: 0,
+          used,
+          remaining: 0,
+          message:
+            `Xonada hali shkaf yo'q: "${sector.name}" (${sector.code}). ` +
+            `Avval kamida bitta shkaf yarating yoki mahsulotni boshqa xonaga biriktiring.`,
+        };
+      } else if (addingQty > remaining) {
+        result = {
+          ok: false,
+          sectorName: sector.name,
+          sectorCode: sector.code,
+          capacity,
+          used,
+          remaining,
+          message:
+            `Xonada joy qolmagan: "${sector.name}" (${sector.code}) — sig'imi ${capacity}, ` +
+            `band ${used}, bo'sh ${remaining}. Siz ${addingQty} dona qo'shmoqchisiz. ` +
+            `Iltimos, yangi shkaf qo'shing yoki mahsulotni boshqa xonaga biriktiring.`,
+        };
+      } else {
+        result = { ok: true, sectorName: sector.name, capacity, used, remaining };
+      }
+      return new Response(JSON.stringify({ ok: true, result }), {
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (action === 'get_warehouse_map') {
+      const [s, sh, p, pl] = await Promise.all([
+        supabase.from('sectors').select('*').order('code'),
+        supabase.from('shelves').select('*').order('code'),
+        supabase.from('products').select('id, name, sector_id, quantity, product_code'),
+        supabase.from('product_placements').select('*'),
+      ]);
+      if (s.error) throw s.error;
+      if (sh.error) throw sh.error;
+      if (p.error) throw p.error;
+      if (pl.error) throw pl.error;
+      return new Response(JSON.stringify({
+        ok: true,
+        sectors: s.data || [],
+        shelves: sh.data || [],
+        products: p.data || [],
+        placements: pl.data || [],
+      }), {
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
     if (action === 'record_operation') {
       const p = body.payload || {};
       const worker_id = typeof p.worker_id === 'string' ? p.worker_id : null;

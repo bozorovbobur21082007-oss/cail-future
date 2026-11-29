@@ -15,6 +15,7 @@ import { toast } from 'sonner';
 import SectorRack3D, { placementKey, type PlacementMap, type HighlightSlot } from '@/components/SectorRack3D';
 import QrScanner from '@/components/QrScanner';
 import WarehouseDigitalTwin from '@/components/WarehouseDigitalTwin';
+import { useAuth } from '@/contexts/AuthContext';
 
 interface Sector {
   id: string;
@@ -108,6 +109,7 @@ interface Props {
 }
 
 export default function SectorsViewer({ open, onOpenChange }: Props) {
+  const { role, getWorkerToken } = useAuth();
   const [sectors, setSectors] = useState<Sector[]>([]);
   const [shelves, setShelves] = useState<Shelf[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -128,6 +130,28 @@ export default function SectorsViewer({ open, onOpenChange }: Props) {
   // ---- Fetch
   const fetchAll = useCallback(async () => {
     setLoading(true);
+    if (role === 'worker') {
+      const token = getWorkerToken();
+      if (!token) {
+        toast.error('Ishchi sessiyasi topilmadi. Qayta kiring.');
+        setLoading(false);
+        return;
+      }
+      const { data: resp, error } = await supabase.functions.invoke('worker-action', {
+        body: { token, action: 'get_warehouse_map' },
+      });
+      if (error || !resp?.ok) {
+        toast.error('Xonalarni yuklashda xatolik');
+        setLoading(false);
+        return;
+      }
+      setSectors((resp.sectors || []) as Sector[]);
+      setShelves((resp.shelves || []) as Shelf[]);
+      setProducts((resp.products || []) as Product[]);
+      setPlacements((resp.placements || []) as Placement[]);
+      setLoading(false);
+      return;
+    }
     const [s, sh, p, pl] = await Promise.all([
       supabase.from('sectors').select('*').order('code'),
       supabase.from('shelves').select('*').order('code'),
@@ -140,7 +164,7 @@ export default function SectorsViewer({ open, onOpenChange }: Props) {
     setProducts((p.data || []) as Product[]);
     setPlacements((pl.data || []) as Placement[]);
     setLoading(false);
-  }, []);
+  }, [role, getWorkerToken]);
 
   useEffect(() => { if (open) fetchAll(); }, [open, fetchAll]);
 

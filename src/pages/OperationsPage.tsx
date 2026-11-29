@@ -118,11 +118,31 @@ export default function OperationsPage() {
     setScanError(null);
     setLoading(true);
     try {
-      const { data, error } = await supabase
-        .from('products')
-        .select('*')
-        .eq('product_code', code)
-        .maybeSingle();
+      let data: Product | null = null;
+      let error: unknown = null;
+      if (role === 'worker') {
+        const token = getWorkerToken();
+        if (!token) {
+          error = new Error('Ishchi sessiyasi topilmadi');
+        } else {
+          const { data: resp, error: fnErr } = await supabase.functions.invoke('worker-action', {
+            body: { token, action: 'lookup_product', payload: { product_code: code } },
+          });
+          if (fnErr || !resp?.ok) {
+            error = fnErr || new Error(resp?.error || 'Server xatosi');
+          } else {
+            data = resp.product as Product | null;
+          }
+        }
+      } else {
+        const res = await supabase
+          .from('products')
+          .select('*')
+          .eq('product_code', code)
+          .maybeSingle();
+        data = res.data as Product | null;
+        error = res.error;
+      }
       if (error || !data) {
         setScanError({
           title: "Mahsulot topilmadi",
@@ -151,7 +171,7 @@ export default function OperationsPage() {
     } finally {
       setLoading(false);
     }
-  }, [productCode, loading]);
+  }, [productCode, loading, role, getWorkerToken, sound]);
 
 
 
@@ -171,7 +191,12 @@ export default function OperationsPage() {
       }
 
       if (actionType === 'IN') {
-        const cap = await checkSectorCapacity(verifiedProduct.sector_id, quantity, verifiedProduct.id);
+        const cap = await checkSectorCapacity(
+          verifiedProduct.sector_id,
+          quantity,
+          verifiedProduct.id,
+          role === 'worker' ? getWorkerToken() : undefined,
+        );
         if (!cap.ok) {
           setScanError({
             title: "Javonda joy qolmagan",
